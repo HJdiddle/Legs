@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>VR LEGS: ARENA — Movement 2.1</title>
+<script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0b1220;font-family:system-ui,sans-serif}
+#hud{position:fixed;z-index:5;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;gap:8px;color:white;pointer-events:none}
+.pill{background:#101827df;border:1px solid #ffffff25;border-radius:12px;padding:8px 11px;font-size:12px}
+#help{position:fixed;z-index:5;left:10px;right:10px;bottom:10px;padding:9px 12px;border-radius:14px;background:#101827e8;color:white;text-align:center;font-size:12px;line-height:1.4;pointer-events:none}
+#jump{position:fixed;z-index:7;right:16px;bottom:82px;border:0;border-radius:50%;width:76px;height:76px;background:#f97316;color:white;font-size:14px;font-weight:800}
+#slide{position:fixed;z-index:7;right:104px;bottom:92px;border:0;border-radius:50%;width:62px;height:62px;background:#0ea5e9;color:white;font-size:11px;font-weight:800}
+</style>
+<script>
+AFRAME.registerComponent('arena-movement',{
+ schema:{maxSpeed:{default:6.5},accel:{default:19},airControl:{default:0.42},jump:{default:5.7}},
+ init:function(){
+  this.cam=document.querySelector('#head');
+  this.left=document.querySelector('#leftHand');this.right=document.querySelector('#rightHand');
+  this.avatar=document.querySelector('#playerBody');
+  this.leftLeg=document.querySelector('#leftLeg');this.rightLeg=document.querySelector('#rightLeg');
+  this.leftArm=document.querySelector('#leftArm');this.rightArm=document.querySelector('#rightArm');
+  this.axis={x:0,y:0};this.vel=new THREE.Vector3();this.grounded=true;
+  this.jumpBuffer=0;this.coyote=.12;this.slideTimer=0;this.wallRunTimer=0;this.wallSide=0;this.wallNormal=new THREE.Vector3();
+  this.status='READY';this.lastStatus='';
+  this.platforms=[
+   {x:0,z:1,w:8,d:8,h:.5},{x:0,z:-5,w:4,d:4,h:1.0},
+   {x:4,z:-10,w:3.5,d:3.5,h:1.35},{x:0,z:-15,w:3.5,d:3.5,h:1.7},
+   {x:-4,z:-20,w:3.5,d:3.5,h:2.05},{x:0,z:-25,w:4.5,d:4.5,h:2.4}
+  ];
+  this.walls=[
+   {x:-3.1,z:-9,y:2.1,w:.35,h:4.2,d:7},
+   {x:3.1,z:-14,y:2.4,w:.35,h:4.8,d:7},
+   {x:-3.1,z:-19,y:2.7,w:.35,h:5.4,d:7},
+   {x:3.1,z:-24,y:3,w:.35,h:6,d:7}
+  ];
+  // Quest 3: movement comes only from the LEFT controller's thumbstick.
+  // Jump is mapped to the A button on the RIGHT controller.
+  this.left.addEventListener('thumbstickmoved',e=>{
+   if(e.detail&&Number.isFinite(e.detail.x)&&Number.isFinite(e.detail.y)){
+    const deadzone=.16;
+    this.axis.x=Math.abs(e.detail.x)<deadzone?0:e.detail.x;
+    this.axis.y=Math.abs(e.detail.y)<deadzone?0:e.detail.y;
+   }
+  });
+  this.right.addEventListener('abuttondown',()=>this.requestJump());
+  // Keep grip-to-slide available on either controller.
+  [this.left,this.right].forEach(hand=>{
+   hand.addEventListener('gripdown',()=>this.startSlide());
+  });
+  const jumpBtn=()=>this.requestJump(),slideBtn=()=>this.startSlide();
+  document.querySelector('#jump').addEventListener('pointerdown',e=>{e.preventDefault();jumpBtn();});
+  document.querySelector('#slide').addEventListener('pointerdown',e=>{e.preventDefault();slideBtn();});
+  document.addEventListener('keydown',e=>{
+   if(e.code==='Space')this.requestJump();
+   if(e.code==='ShiftLeft'||e.code==='ShiftRight')this.startSlide();
+   if(e.code==='KeyW')this.axis.y=-1;if(e.code==='KeyS')this.axis.y=1;
+   if(e.code==='KeyA')this.axis.x=-1;if(e.code==='KeyD')this.axis.x=1;
+  });
+  document.addEventListener('keyup',e=>{if(['KeyW','KeyS','KeyA','KeyD'].includes(e.code)){this.axis.x=0;this.axis.y=0;}});
+  this.setStatus('MOVE • JUMP • BUILD SPEED');
+ },
+ requestJump:function(){this.jumpBuffer=.18;},
+ startSlide:function(){if(this.grounded&&this.vel.length()>.8)this.slideTimer=.75;},
+ setStatus:function(s){if(s!==this.lastStatus){document.querySelector('#moveStatus').setAttribute('value',s);this.lastStatus=s;}},
+ tick:function(time,dt){
+  if(!dt)return;const d=Math.min(dt/1000,.033),p=this.el.object3D.position;
+  // Use the headset camera's WORLD facing direction, flattened onto the floor.
+  // This makes the left stick move relative to where the player's head is looking,
+  // even if the rig or camera has additional rotation.
+  // The stick Y sign is flipped from the previous build to correct backward movement.
+  let forward=this.axis.y,side=-this.axis.x;
+  const inputLen=Math.hypot(forward,side);
+  if(inputLen>1){forward/=inputLen;side/=inputLen;}
+
+  const headForward=new THREE.Vector3();
+  this.cam.object3D.getWorldDirection(headForward);
+  headForward.y=0;
+  if(headForward.lengthSq()<0.0001)headForward.set(0,0,-1);
+  headForward.normalize();
+
+  // For a camera facing down -Z, this produces right = +X.
+  const headRight=new THREE.Vector3(-headForward.z,0,headForward.x);
+  const wish=new THREE.Vector3()
+    .addScaledVector(headForward,forward)
+    .addScaledVector(headRight,side);
+  if(wish.lengthSq()>1)wish.normalize();
+  const horizontal=new THREE.Vector3(this.vel.x,0,this.vel.z);
+  const speed=horizontal.length();
+  if(inputLen>.08){
+   const control=this.grounded?1:this.data.airControl;
+   const target=this.data.maxSpeed*(this.slideTimer>0?1.35:1);
+   const desired=wish.multiplyScalar(target);
+   horizontal.lerp(desired,Math.min(1,this.data.accel*control*d/Math.max(1,target)));
+  }else if(this.grounded){
+   horizontal.multiplyScalar(Math.max(0,1-8*d));
+  }else{
+   horizontal.multiplyScalar(Math.max(0,1-.12*d));
+  }
+  this.vel.x=horizontal.x;this.vel.z=horizontal.z;
+  this.slideTimer=Math.max(0,this.slideTimer-d);
+  this.jumpBuffer=Math.max(0,this.jumpBuffer-d);
+  if(this.grounded)this.coyote=.12;else this.coyote=Math.max(0,this.coyote-d);
+
+  // Side-wall detection: running close to a marked wall while moving quickly starts a short wall-run.
+  this.wallSide=0;this.wallNormal.set(0,0,0);
+  for(const w of this.walls){
+   const nearZ=Math.abs(p.z-w.z)<w.d/2+.45;
+   const nearY=p.y<w.y+w.h/2-.25&&p.y>w.y-w.h/2-.6;
+   if(nearZ&&nearY&&Math.abs(p.x-w.x)<.75&&speed>2.0&&inputLen>.1){
+    this.wallSide=p.x<w.x?-1:1;this.wallNormal.set(this.wallSide,0,0);break;
+   }
+  }
+  if(this.wallSide!==0&&!this.grounded&&this.wallRunTimer<.95){
+   this.wallRunTimer+=d;this.vel.y=Math.max(this.vel.y,-.7);
+   this.vel.x+=this.wallNormal.x*1.8*d;
+   this.setStatus('WALL RUN!');
+  }else if(this.wallSide===0){this.wallRunTimer=0;}
+
+  if(this.jumpBuffer>0&&(this.grounded||this.coyote>0||this.wallSide!==0)){
+   if(this.wallSide!==0){this.vel.x=this.wallNormal.x*4.3;this.vel.z+=Math.sign(this.vel.z)*1.4;this.vel.y=this.data.jump+.5;this.setStatus('WALL JUMP!');}
+   else{this.vel.y=this.data.jump;this.setStatus('JUMP!');}
+   this.jumpBuffer=0;this.grounded=false;this.coyote=0;this.wallRunTimer=1;
+  }
+
+  const oldY=p.y;this.vel.y-= (this.wallSide!==0?4.5:12.5)*d;
+  p.x+=this.vel.x*d;p.z+=this.vel.z*d;p.y+=this.vel.y*d;
+  let floor=0;
+  for(const b of this.platforms){
+   const inside=Math.abs(p.x-b.x)<b.w/2-.12&&Math.abs(p.z-b.z)<b.d/2-.12;
+   if(inside&&this.vel.y<=0&&oldY>=b.h-.05&&p.y<=b.h)floor=Math.max(floor,b.h);
+  }
+  if(p.y<=floor){p.y=floor;this.vel.y=0;this.grounded=true;this.wallRunTimer=0;}
+  else this.grounded=false;
+
+  // Simple auto-vault over low obstacles directly ahead when moving fast.
+  if(this.grounded&&speed>2.2&&inputLen>.1){
+   const nx=p.x+this.vel.x*.16,nz=p.z+this.vel.z*.16;
+   for(const b of this.platforms){
+    if(Math.abs(nx-b.x)<b.w/2&&Math.abs(nz-b.z)<b.d/2&&b.h>p.y+.08&&b.h<p.y+.85){
+     p.y=b.h;this.vel.y=.8;this.grounded=false;this.setStatus('VAULT!');
+    }
+   }
+  }
+  if(this.slideTimer>0)this.setStatus('SLIDING!');
+  else if(this.grounded&&speed>4.8)this.setStatus('SPRINTING!');
+  else if(this.grounded&&inputLen>.08)this.setStatus('RUNNING');
+  else if(this.grounded)this.setStatus('READY');
+  if(p.y < -8){p.set(0,.5,1);this.vel.set(0,0,0);this.grounded=true;this.setStatus('RESET • TRY AGAIN');}
+  const sp=Math.round(Math.hypot(this.vel.x,this.vel.z)*10)/10;
+  document.querySelector('#speed').textContent=sp.toFixed(1)+' m/s';
+  // Subtle first-person limb animation; body remains aligned with the moving rig.
+  const gait=(this.grounded&&sp>.25&&this.slideTimer<=0)?Math.sin(time*.012)*Math.min(.55,sp*.09):0;
+  this.leftLeg.object3D.rotation.x=gait;this.rightLeg.object3D.rotation.x=-gait;
+  const armSwing=(this.grounded&&sp>.25&&this.slideTimer<=0)?gait*.45:0;
+  this.leftArm.object3D.rotation.x=armSwing;this.rightArm.object3D.rotation.x=-armSwing;
+  // Extend each visible sleeve from its shoulder toward the tracked Quest controller.
+  const updateArm=(arm,hand,sx)=>{
+   const handWorld=new THREE.Vector3();hand.object3D.getWorldPosition(handWorld);
+   const handLocal=this.el.object3D.worldToLocal(handWorld);
+   const shoulder=new THREE.Vector3(sx,.69,0);
+   const delta=handLocal.clone().sub(shoulder);
+   const length=THREE.MathUtils.clamp(delta.length(),.22,.72);
+   arm.object3D.position.copy(shoulder);
+   arm.object3D.quaternion.setFromUnitVectors(new THREE.Vector3(0,-1,0),delta.normalize());
+   arm.object3D.scale.y=length/.39;
+  };
+  updateArm(this.leftArm,this.left,-.235);updateArm(this.rightArm,this.right,.235);
+  this.avatar.object3D.position.y=this.slideTimer>0?-.22:0;
+  this.avatar.object3D.rotation.x=this.slideTimer>0?-.18:0;
+ }
+});
+</script>
+</head>
+<body>
+<div id="hud"><div class="pill">VR LEGS: ARENA<br><b>MOVEMENT 2.1</b></div><div class="pill">SPEED<br><b id="speed">0.0 m/s</b></div></div>
+<div id="help">QUEST 3: Left stick = move · A = jump · Grip = slide · First-person body with animated limbs. Wall-run automatically near marked walls. Phone: drag to look, use buttons.</div>
+<button id="slide">SLIDE</button><button id="jump">JUMP</button>
+<a-scene background="color:#8bd4f4" renderer="colorManagement:true" webxr="optionalFeatures: local-floor, bounded-floor">
+<a-entity light="type:ambient;intensity:.8"></a-entity><a-entity light="type:directional;intensity:1" position="-4 9 5"></a-entity><a-sky color="#8bd4f4"></a-sky>
+<a-entity id="rig" position="0 .5 1" arena-movement>
+ <a-entity id="playerBody" position="0 0 0">
+  <!-- First-person body: the real headset is the head; no duplicate head mesh. -->
+  <a-cylinder position="0 .61 0" radius=".17" height=".48" color="#26364a" material="roughness:.9"></a-cylinder>
+  <a-sphere position="0 .84 0" radius=".17" scale="1 .55 .72" color="#26364a"></a-sphere>
+  <a-cylinder id="leftLeg" position="-.105 .12 0" radius=".075" height=".52" color="#202b3a" material="roughness:.95"></a-cylinder>
+  <a-cylinder id="rightLeg" position=".105 .12 0" radius=".075" height=".52" color="#202b3a" material="roughness:.95"></a-cylinder>
+  <a-box position="-.105 -.17 -.035" width=".14" height=".09" depth=".25" color="#111827"></a-box>
+  <a-box position=".105 -.17 -.035" width=".14" height=".09" depth=".25" color="#111827"></a-box>
+  <a-entity id="leftArm" position="-.235 .69 0" rotation="0 0 -13">
+   <a-cylinder position="0 -.19 0" radius=".055" height=".39" color="#26364a"></a-cylinder>
+   <a-sphere position="0 -.39 0" radius=".065" color="#c58e72"></a-sphere>
+  </a-entity>
+  <a-entity id="rightArm" position=".235 .69 0" rotation="0 0 13">
+   <a-cylinder position="0 -.19 0" radius=".055" height=".39" color="#26364a"></a-cylinder>
+   <a-sphere position="0 -.39 0" radius=".065" color="#c58e72"></a-sphere>
+  </a-entity>
+ </a-entity>
+ <a-entity id="head" camera position="0 1.1 0" look-controls>
+  <a-entity position="0 -.48 -2" text="value: VR LEGS: ARENA;align:center;width:3;color:#ffffff"></a-entity>
+  <a-entity id="moveStatus" position="0 -.65 -2" text="value: MOVE • JUMP • BUILD SPEED;align:center;width:3;color:#bbf7d0"></a-entity>
+ </a-entity>
+ <a-entity id="leftHand" oculus-touch-controls="hand: left"></a-entity>
+ <a-entity id="rightHand" oculus-touch-controls="hand: right"></a-entity>
+</a-entity>
+<a-plane rotation="-90 0 0" width="100" height="100" color="#1e293b" position="0 -.12 -12"></a-plane>
+<a-box position="0 .25 1" width="8" height=".5" depth="8" color="#334155"></a-box>
+<a-text value="MOVEMENT TRAINING" position="-2 2.4 -2.2" color="#fff" width="5" align="center"></a-text>
+<a-box position="0 .5 -5" width="4" height="1" depth="4" color="#f97316"></a-box>
+<a-box position="4 .675 -10" width="3.5" height="1.35" depth="3.5" color="#eab308"></a-box>
+<a-box position="0 .85 -15" width="3.5" height="1.7" depth="3.5" color="#06b6d4"></a-box>
+<a-box position="-4 1.025 -20" width="3.5" height="2.05" depth="3.5" color="#a78bfa"></a-box>
+<a-box position="0 1.2 -25" width="4.5" height="2.4" depth="4.5" color="#16a34a"></a-box>
+<!-- Wall-run panels -->
+<a-box position="-3.1 2.1 -9" width=".35" height="4.2" depth="7" color="#0ea5e9"></a-box>
+<a-box position="3.1 2.4 -14" width=".35" height="4.8" depth="7" color="#14b8a6"></a-box>
+<a-box position="-3.1 2.7 -19" width=".35" height="5.4" depth="7" color="#8b5cf6"></a-box>
+<a-box position="3.1 3 -24" width=".35" height="6" depth="7" color="#f43f5e"></a-box>
+<a-text value="WALL RUN" position="-4.8 4.5 -9" color="#fff" width="3"></a-text>
+<a-text value="WALL RUN" position="3.5 5 -14" color="#fff" width="3"></a-text>
+<a-torus position="0 3.5 -25" radius="1" radius-tubular=".12" color="#bbf7d0"></a-torus>
+<a-text value="FINISH" position="-1 4.8 -25" color="#fff" width="4" align="center"></a-text>
+</a-scene>
+</body></html>
