@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parkour VR — Quest 3 Prototype</title>
+  <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #111827; }
+    #hint {
+      position: fixed; z-index: 10; left: 12px; right: 12px; bottom: 12px;
+      padding: 10px 12px; border-radius: 12px; color: white;
+      background: rgba(10,16,30,.78); font: 14px/1.4 system-ui, sans-serif;
+      text-align: center; pointer-events: none;
+    }
+  </style>
+  <script>
+    AFRAME.registerComponent('parkour-player', {
+      schema: { speed: {default: 3.2}, jump: {default: 4.6} },
+      init: function () {
+        this.rig = this.el;
+        this.camera = document.querySelector('#head');
+        this.left = document.querySelector('#leftHand');
+        this.right = document.querySelector('#rightHand');
+        this.axes = {x: 0, y: 0};
+        this.vy = 0;
+        this.grounded = true;
+        this.platforms = [
+          {x:0,z:-5,w:3,d:3,h:1.05},
+          {x:2.5,z:-9,w:2.5,d:2.5,h:1.875},
+          {x:-.5,z:-13,w:2.5,d:2.5,h:2.7},
+          {x:-3,z:-17,w:2.5,d:2.5,h:3.525},
+          {x:0,z:-21,w:4,d:3,h:4.2}
+        ];
+        const onStick = (e) => {
+          if (e.detail && typeof e.detail.x === 'number') {
+            this.axes.x = e.detail.x;
+            this.axes.y = e.detail.y;
+          }
+        };
+        this.left.addEventListener('thumbstickmoved', onStick);
+        this.right.addEventListener('thumbstickmoved', onStick);
+        this.right.addEventListener('triggerdown', () => {
+          if (this.grounded) {
+            this.vy = this.data.jump;
+            this.grounded = false;
+          }
+        });
+        this.left.addEventListener('triggerdown', () => {
+          if (this.grounded) {
+            this.vy = this.data.jump;
+            this.grounded = false;
+          }
+        });
+      },
+      tick: function (time, dt) {
+        if (!dt) return;
+        const step = Math.min(dt / 1000, 0.04);
+        const rot = this.camera.object3D.rotation.y;
+        const forward = -this.axes.y;
+        const side = this.axes.x;
+        const dx = (Math.sin(rot) * forward + Math.cos(rot) * side) * this.data.speed * step;
+        const dz = (-Math.cos(rot) * forward + Math.sin(rot) * side) * this.data.speed * step;
+        this.el.object3D.position.x += dx;
+        this.el.object3D.position.z += dz;
+
+        const p = this.el.object3D.position;
+        const oldY = p.y;
+        this.vy -= 9.8 * step;
+        p.y += this.vy * step;
+
+        let landing = 0;
+        for (const b of this.platforms) {
+          const inside = Math.abs(p.x - b.x) < b.w/2 && Math.abs(p.z - b.z) < b.d/2;
+          if (inside && this.vy <= 0 && oldY >= b.h && p.y <= b.h) landing = Math.max(landing, b.h);
+        }
+        if (p.y <= landing) {
+          p.y = landing;
+          this.vy = 0;
+          this.grounded = true;
+        } else {
+          this.grounded = false;
+        }
+        if (p.y < -8) {
+          p.set(0, 0, 2);
+          this.vy = 0;
+          this.grounded = true;
+        }
+        const finish = document.querySelector('#finish');
+        if (Math.abs(p.x) < 2 && Math.abs(p.z + 21) < 2 && p.y > 2.5) {
+          finish.setAttribute('material', 'color', '#22c55e; emissive: #14532d');
+          document.querySelector('#winText').setAttribute('visible', true);
+        }
+      }
+    });
+  </script>
+</head>
+<body>
+  <div id="hint">Quest 3: Press “Enter VR”. Left stick = move · Turn your head to steer · Trigger = jump. On a phone, drag to look around.</div>
+  <a-scene background="color: #91c8e8" renderer="colorManagement: true; physicallyCorrectLights: true"
+           webxr="optionalFeatures: local-floor, bounded-floor">
+    <a-entity light="type: ambient; intensity: 0.75"></a-entity>
+    <a-entity light="type: directional; intensity: 0.9" position="-3 8 4"></a-entity>
+
+    <a-entity id="rig" position="0 0 2" parkour-player>
+      <a-entity id="head" camera position="0 1.6 0" look-controls>
+        <a-cursor fuse="false" raycaster="objects: .target" visible="false"></a-cursor>
+      </a-entity>
+      <a-entity id="leftHand" laser-controls="hand: left" raycaster="objects: .target"></a-entity>
+      <a-entity id="rightHand" laser-controls="hand: right" raycaster="objects: .target"></a-entity>
+    </a-entity>
+
+    <a-plane rotation="-90 0 0" width="100" height="100" color="#263449" position="0 -0.08 -10"></a-plane>
+    <a-sky color="#91c8e8"></a-sky>
+
+    <!-- Starting area -->
+    <a-box position="0 0.25 0" width="6" height="0.5" depth="6" color="#334155"></a-box>
+    <a-text value="PARKOUR VR" position="-2.1 2.4 -1.5" color="#ffffff" width="5" align="center"></a-text>
+    <a-text value="Reach the green finish platform!" position="-2.2 1.9 -1.5" color="#e2e8f0" width="5" align="center"></a-text>
+
+    <!-- Jump platforms -->
+    <a-box position="0 0.7 -5" width="3" height="0.7" depth="3" color="#f97316"></a-box>
+    <a-box position="2.5 1.25 -9" width="2.5" height="1.25" depth="2.5" color="#eab308"></a-box>
+    <a-box position="-0.5 1.8 -13" width="2.5" height="1.8" depth="2.5" color="#06b6d4"></a-box>
+    <a-box position="-3 2.35 -17" width="2.5" height="2.35" depth="2.5" color="#a78bfa"></a-box>
+    <a-box id="finish" position="0 2.8 -21" width="4" height="2.8" depth="3" color="#16a34a"></a-box>
+    <a-torus position="0 4.5 -21" radius="1" radius-tubular="0.12" color="#86efac"></a-torus>
+    <a-text id="winText" value="FINISH!" position="-1.2 5.5 -21" width="4" color="#ffffff" visible="false"></a-text>
+
+    <!-- Decorative city skyline -->
+    <a-box position="-9 2 -10" width="3" height="4" depth="4" color="#64748b"></a-box>
+    <a-box position="9 3 -13" width="4" height="6" depth="4" color="#475569"></a-box>
+    <a-box position="-12 4 -22" width="4" height="8" depth="5" color="#64748b"></a-box>
+    <a-box position="11 2 -25" width="5" height="4" depth="5" color="#334155"></a-box>
+    <a-entity position="0 0 0" text="value: Prototype 01 · Rooftop Run; align: center; color: #ffffff; width: 8" visible="false"></a-entity>
+  </a-scene>
+</body>
+</html>
